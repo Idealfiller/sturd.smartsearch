@@ -12,7 +12,7 @@
     "en": "Lightweight native C++ Quick Search: open selected URLs or search text via hotkey or middle mouse button"
   },
   "author": "sturd",
-  "homepage": "https://github.com/sturd/winshun-smartsearch",
+  "homepage": "https://github.com/Idealfiller/sturd.smartsearch",
   "license": "MIT",
   "minWinShun": "0.46.0",
   "runtime": {

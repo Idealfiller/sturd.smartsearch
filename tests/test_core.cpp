@@ -3,6 +3,9 @@
 #include "url_utils.h"
 
 #include <atomic>
+#ifdef NDEBUG
+#undef NDEBUG
+#endif
 #include <cassert>
 #include <chrono>
 #include <filesystem>

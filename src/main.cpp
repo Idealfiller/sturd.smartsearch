@@ -3,11 +3,14 @@
 #include "url_utils.h"
 #include "winshun.h"
 
+#include <algorithm>
 #include <atomic>
+#include <cstdint>
 #include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -21,22 +24,25 @@ using winshun::Item;
 using winshun::Json;
 using winshun::Query;
 
+using JObject = Json::Object;
+using JArray = Json::Array;
+
 std::string jsonStr(const Json& obj, const std::string& key, const std::string& fallback = "") {
-    if (!obj.is_object() || !obj.contains(key)) return fallback;
-    const auto& v = obj[key];
-    return v.is_string() ? v.get<std::string>() : fallback;
+    if (!obj.isObject() || !obj.has(key.c_str())) return fallback;
+    const Json& v = obj[key];
+    return v.isString() ? v.toString() : fallback;
 }
 
 bool jsonBool(const Json& obj, const std::string& key, bool fallback = false) {
-    if (!obj.is_object() || !obj.contains(key)) return fallback;
-    const auto& v = obj[key];
-    return v.is_boolean() ? v.get<bool>() : fallback;
+    if (!obj.isObject() || !obj.has(key.c_str())) return fallback;
+    const Json& v = obj[key];
+    return v.isBool() ? v.toBool(fallback) : fallback;
 }
 
 int jsonInt(const Json& obj, const std::string& key, int fallback = 0) {
-    if (!obj.is_object() || !obj.contains(key)) return fallback;
-    const auto& v = obj[key];
-    return v.is_number() ? v.get<int>() : fallback;
+    if (!obj.isObject() || !obj.has(key.c_str())) return fallback;
+    const Json& v = obj[key];
+    return v.isNumber() ? static_cast<int>(v.toInt(fallback)) : fallback;
 }
 
 std::vector<std::string> splitCommaList(const std::string& raw) {
@@ -77,7 +83,7 @@ protected:
         applyRuntimeConfig();
     }
 
-    void settingsChanged() override {
+    void settingsChanged(const Json&) override {
         applyRuntimeConfig();
     }
 
@@ -110,7 +116,7 @@ protected:
                         t("直达网址：" + *analysis.direct_url, "Open URL: " + *analysis.direct_url),
                         t("按 Enter 直接用默认浏览器访问", "Press Enter to open in default browser"));
             direct.withIcon("ph:arrow-square-out")
-                  .withOpenUrl(*analysis.direct_url)
+                  .withUrl(*analysis.direct_url)
                   .withCopy(*analysis.direct_url);
             items.push_back(std::move(direct));
         }
@@ -120,7 +126,7 @@ protected:
                      t("访问文中链接：" + *analysis.embedded_url, "Open link: " + *analysis.embedded_url),
                      t("已从文本中提取网址，Enter 直接打开", "Extracted URL from text"));
             emb.withIcon("ph:link")
-               .withOpenUrl(*analysis.embedded_url)
+               .withUrl(*analysis.embedded_url)
                .withCopy(*analysis.embedded_url);
             items.push_back(std::move(emb));
         }
@@ -129,7 +135,7 @@ protected:
         {
             std::lock_guard<std::mutex> lk(store_mu_);
             engines = store_->filterByTag(analysis.tag);
-            if (!analysis.tag) {
+            if (!analysis.tag && !engines.empty()) {
                 auto def = store_->resolveDefault(jsonStr(settings(), "default_engine", "bing"));
                 std::vector<qs::SearchEngine> ordered;
                 ordered.push_back(def);
@@ -148,8 +154,9 @@ protected:
                     t(eng.name + " 搜索：" + search_text, "Search " + eng.name + ": " + search_text),
                     alias_hint + eng.group + " · " + url);
             it.withIcon(eng.siteIcon())
+              .withUrl(url)
               .withCopy(url)
-              .withData(Json{
+              .withData(JObject{
                   {"kind", "engine"},
                   {"engine_id", eng.id},
                   {"group", eng.group},
@@ -170,7 +177,7 @@ protected:
         }
 
         std::string item_id = jsonStr(req.item, "id");
-        Json data = (req.item.is_object() && req.item.contains("data")) ? req.item["data"] : Json::object();
+        Json data = (req.item.isObject() && req.item.has("data")) ? req.item["data"] : Json(JObject{});
         std::string kind = jsonStr(data, "kind");
 
         if (item_id == "qs:panel" || kind == "open_panel") {
@@ -221,6 +228,14 @@ protected:
             }
             if (!url.empty()) {
                 return {winshun::effect::openUrl(url), winshun::effect::hide()};
+            }
+        }
+
+        // Fallback for items carrying declarative open.url (e.g. explicit action ids).
+        if (req.item.isObject() && req.item["open"].isObject()) {
+            std::string open_url = jsonStr(req.item["open"], "url");
+            if (!open_url.empty()) {
+                return {winshun::effect::openUrl(open_url), winshun::effect::hide()};
             }
         }
         return {winshun::effect::hide()};
@@ -295,10 +310,10 @@ private:
         else if (mode_str == "double_click") mode_label = t("双击中键就绪", "Double-click middle ready");
         else if (mode_str == "click") mode_label = t("单击中键就绪", "Single-click middle ready");
 
-        Json actions = Json::array({
-            Json{{"id", "status:panel"}, {"title", t("打开快搜", "Open Panel")}},
-            Json{{"id", "status:manage"}, {"title", t("管理引擎", "Engines")}},
-        });
+        std::vector<std::pair<std::string, std::string>> actions = {
+            {"status:panel", t("打开快搜", "Open Panel")},
+            {"status:manage", t("管理引擎", "Engines")},
+        };
         status(hk + " · " + mode_label, -1.0, "ok", actions);
     }
 
@@ -321,10 +336,10 @@ private:
     }
 
     std::string readSelectedText(uint64_t hwnd) {
-        Json args = Json::object();
-        if (hwnd != 0) args["window"] = hwnd;
-        if (jsonBool(settings(), "use_clipboard_fallback", true)) args["copy"] = true;
-        auto res = tool("selected_text", args);
+        Json args = JObject{};
+        if (hwnd != 0) args.set("window", static_cast<unsigned long long>(hwnd));
+        if (jsonBool(settings(), "use_clipboard_fallback", true)) args.set("copy", true);
+        Json res = tool("selected_text", args);
         return qs::cleanText(jsonStr(res, "text"));
     }
 
@@ -335,7 +350,7 @@ private:
             lower.rfind("mailto:", 0) != 0) {
             return false;
         }
-        tool("open_url", Json{{"url", url}});
+        tool("open_url", JObject{{"url", url}});
         return true;
     }
 
@@ -354,17 +369,21 @@ private:
         }
 
         if (mode == "direct") {
-            if (!analysis.query_text.empty()) {
+            std::string q = analysis.query_text.empty() ? analysis.cleaned_text : analysis.query_text;
+            if (!q.empty()) {
                 qs::SearchEngine eng;
                 {
                     std::lock_guard<std::mutex> lk(store_mu_);
                     auto filtered = store_->filterByTag(analysis.tag);
-                    eng = analysis.tag ? filtered.front()
-                                       : store_->resolveDefault(jsonStr(cfg, "default_engine", "bing"));
+                    if (analysis.tag && !filtered.empty()) {
+                        eng = filtered.front();
+                    } else {
+                        eng = store_->resolveDefault(jsonStr(cfg, "default_engine", "bing"));
+                    }
                 }
-                if (openBrowserUrl(eng.renderUrl(analysis.query_text))) {
-                    notifyUser(t("已用 " + eng.name + " 搜索：" + analysis.query_text,
-                                 "Searching on " + eng.name + ": " + analysis.query_text));
+                if (openBrowserUrl(eng.renderUrl(q))) {
+                    notifyUser(t("已用 " + eng.name + " 搜索：" + q,
+                                 "Searching on " + eng.name + ": " + q));
                 }
                 return;
             }
@@ -382,20 +401,20 @@ private:
         Item panel("qs:panel",
                    t("打开快搜面板", "Open Quick Search Panel"),
                    t("输入关键词或网址，多引擎一键直达", "Multi-engine quick search panel"));
-        panel.withIcon("ph:magnifying-glass").favoritable().withData(Json{{"kind", "open_panel"}});
+        panel.withIcon("ph:magnifying-glass").favoritable().withData(JObject{{"kind", "open_panel"}});
         items.push_back(std::move(panel));
 
         Item manage("qs:manage",
                     t("管理自定义搜索引擎", "Manage Search Engines"),
                     t("添加、删除或重置搜索引擎列表", "Add, delete, or reset engines"));
-        manage.withIcon("ph:sliders-horizontal").favoritable().withData(Json{{"kind", "open_settings"}});
+        manage.withIcon("ph:sliders-horizontal").favoritable().withData(JObject{{"kind", "open_settings"}});
         items.push_back(std::move(manage));
 
         Item toggle("qs:toggle-middle",
                     mode != "off" ? t("暂停鼠标中键触发", "Disable middle-click trigger")
                                   : t("启用鼠标中键长按触发", "Enable middle-click trigger"),
                     t("当前模式：" + mode, "Current mode: " + mode));
-        toggle.withIcon("ph:mouse-middle-click").favoritable().withData(Json{{"kind", "toggle_middle"}});
+        toggle.withIcon("ph:mouse-middle-click").favoritable().withData(JObject{{"kind", "toggle_middle"}});
         items.push_back(std::move(toggle));
 
         std::lock_guard<std::mutex> lk(store_mu_);
@@ -406,7 +425,7 @@ private:
             std::string home_url = eng.home.empty() ? eng.renderUrl("") : eng.home;
             std::string alias_hint = eng.aliases.empty() ? "" : ("@" + eng.aliases.front() + " · ");
             Item h("qs:home:" + eng.id, t("打开 " + eng.name, "Open " + eng.name), alias_hint + home_url);
-            h.withIcon(eng.siteIcon()).withOpenUrl(home_url).withCopy(home_url);
+            h.withIcon(eng.siteIcon()).withUrl(home_url).withCopy(home_url);
             items.push_back(std::move(h));
         }
         return items;
@@ -415,7 +434,7 @@ private:
     std::string toggleMiddleMode() {
         std::string current = jsonStr(settings(), "middle_click_mode", "long_press");
         std::string next = (current != "off") ? "off" : "long_press";
-        updateSettings(Json{{"middle_click_mode", next}});
+        updateSettings(JObject{{"middle_click_mode", next}});
         mouse_listener_.configure(
             qs::parseMiddleMode(next),
             jsonInt(settings(), "middle_long_press_ms", 260),
@@ -424,9 +443,9 @@ private:
     }
 
     Json buildPanelListItems(const qs::SelectionAnalysis& analysis, const std::string& group_filter) {
-        Json rows = Json::array();
+        Json rows = JArray{};
         if (analysis.direct_url) {
-            rows.push_back(Json{
+            rows.push(JObject{
                 {"id", "url:direct"},
                 {"title", t("直达网址：" + *analysis.direct_url, "Open URL: " + *analysis.direct_url)},
                 {"subtitle", t("按 Enter 或点击直接用浏览器打开", "Open directly in browser")},
@@ -434,7 +453,7 @@ private:
                 {"badge", "URL"},
             });
         } else if (analysis.embedded_url) {
-            rows.push_back(Json{
+            rows.push(JObject{
                 {"id", "url:embedded"},
                 {"title", t("访问文中链接：" + *analysis.embedded_url, "Open link: " + *analysis.embedded_url)},
                 {"subtitle", t("从选中文本中自动提取", "Extracted from selection")},
@@ -454,7 +473,7 @@ private:
                 }
                 engines = std::move(by_group);
             }
-            if (!analysis.tag) {
+            if (!analysis.tag && !engines.empty()) {
                 auto def = store_->resolveDefault(jsonStr(settings(), "default_engine", "bing"));
                 auto it = std::find_if(engines.begin(), engines.end(),
                                        [&](const qs::SearchEngine& e) { return e.id == def.id; });
@@ -470,7 +489,7 @@ private:
         for (const auto& eng : engines) {
             std::string url = eng.renderUrl(search_text);
             std::string badge = eng.aliases.empty() ? eng.group : ("@" + eng.aliases.front());
-            rows.push_back(Json{
+            rows.push(JObject{
                 {"id", "eng:" + eng.id},
                 {"title", eng.name},
                 {"subtitle", url},
@@ -485,7 +504,7 @@ private:
         ensureStore();
         if (!hasHostUi()) {
             std::string prefill = initial_text.empty() ? "ks " : ("ks " + initial_text + " ");
-            tool("show_launcher", Json{{"text", prefill}});
+            tool("show_launcher", JObject{{"text", prefill}});
             return;
         }
 
@@ -493,16 +512,16 @@ private:
         panel_group_ = "全部";
         auto analysis = qs::analyzeSelection(initial_text);
 
-        Json group_opts = Json::array({Json{{"value", "全部"}, {"title", "全部"}}});
+        Json group_opts = JArray{JObject{{"value", "全部"}, {"title", "全部"}}};
         {
             std::lock_guard<std::mutex> lk(store_mu_);
             for (const auto& g : store_->groups()) {
-                group_opts.push_back(Json{{"value", g}, {"title", g}});
+                group_opts.push(JObject{{"value", g}, {"title", g}});
             }
         }
 
-        Json body = Json::array({
-            Json{
+        Json body = JArray{
+            JObject{
                 {"type", "input"},
                 {"id", "q"},
                 {"label", t("关键词或网址（支持末尾 @引擎缩写，回车直搜）", "Keywords or URL (@alias, Enter to go)")},
@@ -511,31 +530,31 @@ private:
                 {"live", true},
                 {"clearable", true},
             },
-            Json{
+            JObject{
                 {"type", "choice"},
                 {"id", "group"},
                 {"label", t("引擎分组", "Group")},
                 {"value", panel_group_},
                 {"options", group_opts},
             },
-            Json{
+            JObject{
                 {"type", "list"},
                 {"id", "engines"},
                 {"items", buildPanelListItems(analysis, panel_group_)},
                 {"searchable", false},
             },
-        });
-
-        Json footer = Json{
-            {"actions", Json::array({
-                Json{{"type", "button"}, {"id", "btn_go_default"}, {"text", t("默认引擎直搜", "Search Default")}, {"icon", "ph:magnifying-glass"}, {"variant", "primary"}},
-                Json{{"type", "button"}, {"id", "btn_open_group"}, {"text", t("当前组批量打开", "Open Group")}, {"icon", "ph:browsers"}},
-                Json{{"type", "button"}, {"id", "btn_manage"}, {"text", t("管理引擎", "Manage")}, {"icon", "ph:sliders-horizontal"}, {"variant", "subtle"}},
-                Json{{"type", "button"}, {"text", t("关闭", "Close")}, {"close", true}},
-            })},
         };
 
-        tool("ui_open", Json{
+        Json footer = JObject{
+            {"actions", JArray{
+                JObject{{"type", "button"}, {"id", "btn_go_default"}, {"text", t("默认引擎直搜", "Search Default")}, {"icon", "ph:magnifying-glass"}, {"variant", "primary"}},
+                JObject{{"type", "button"}, {"id", "btn_open_group"}, {"text", t("当前组批量打开", "Open Group")}, {"icon", "ph:browsers"}},
+                JObject{{"type", "button"}, {"id", "btn_manage"}, {"text", t("管理引擎", "Manage")}, {"icon", "ph:sliders-horizontal"}, {"variant", "subtle"}},
+                JObject{{"type", "button"}, {"text", t("关闭", "Close")}, {"close", true}},
+            }},
+        };
+
+        openUi(JObject{
             {"id", kPanelWinId},
             {"title", t("快搜 · 浏览器直达", "Quick Search")},
             {"subtitle", t("回车或点击即可用浏览器访问", "Press Enter or click to open")},
@@ -550,6 +569,26 @@ private:
         });
     }
 
+    Json buildSettingsRows() {
+        Json rows = JArray{};
+        std::lock_guard<std::mutex> lk(store_mu_);
+        for (const auto& eng : store_->all()) {
+            std::string aliases;
+            for (size_t i = 0; i < eng.aliases.size(); ++i) {
+                if (i > 0) aliases += ", ";
+                aliases += "@" + eng.aliases[i];
+            }
+            rows.push(JObject{
+                {"id", eng.id},
+                {"title", eng.name + "  (" + (aliases.empty() ? eng.id : aliases) + ")"},
+                {"subtitle", "[" + eng.group + "] " + eng.url},
+                {"icon", eng.siteIcon()},
+                {"actions", JArray{JObject{{"id", "delete"}, {"title", t("删除", "Delete")}}}},
+            });
+        }
+        return rows;
+    }
+
     void openSettingsWindow() {
         ensureStore();
         if (!hasHostUi()) {
@@ -558,71 +597,52 @@ private:
             return;
         }
 
-        Json rows = Json::array();
-        {
-            std::lock_guard<std::mutex> lk(store_mu_);
-            for (const auto& eng : store_->all()) {
-                std::string aliases;
-                for (size_t i = 0; i < eng.aliases.size(); ++i) {
-                    if (i > 0) aliases += ", ";
-                    aliases += "@" + eng.aliases[i];
-                }
-                rows.push_back(Json{
-                    {"id", eng.id},
-                    {"title", eng.name + "  (" + (aliases.empty() ? eng.id : aliases) + ")"},
-                    {"subtitle", "[" + eng.group + "] " + eng.url},
-                    {"icon", eng.siteIcon()},
-                    {"actions", Json::array({Json{{"id", "delete"}, {"title", t("删除", "Delete")}}})},
-                });
-            }
-        }
-
-        Json body = Json::array({
-            Json{
+        Json body = JArray{
+            JObject{
                 {"type", "section"},
                 {"title", t("添加搜索引擎", "Add Search Engine")},
-                {"children", Json::array({
-                    Json{
+                {"children", JArray{
+                    JObject{
                         {"type", "row"},
                         {"spacing", 8},
-                        {"children", Json::array({
-                            Json{{"type", "input"}, {"id", "new_name"}, {"label", t("名称", "Name")}, {"placeholder", "例如：小红书"}},
-                            Json{{"type", "input"}, {"id", "new_aliases"}, {"label", t("缩写别名", "Aliases")}, {"placeholder", "xhs, red"}},
-                            Json{{"type", "input"}, {"id", "new_group"}, {"label", t("分组", "Group")}, {"value", "自定义"}},
-                        })},
+                        {"children", JArray{
+                            JObject{{"type", "input"}, {"id", "new_name"}, {"label", t("名称", "Name")}, {"placeholder", "例如：小红书"}},
+                            JObject{{"type", "input"}, {"id", "new_aliases"}, {"label", t("缩写别名", "Aliases")}, {"placeholder", "xhs, red"}},
+                            JObject{{"type", "input"}, {"id", "new_group"}, {"label", t("分组", "Group")}, {"value", "自定义"}},
+                        }},
                     },
-                    Json{
+                    JObject{
                         {"type", "input"},
                         {"id", "new_url"},
                         {"label", t("搜索网址模板（%s 代表搜索词）", "URL Template (%s = query)")},
                         {"placeholder", "https://www.xiaohongshu.com/search_result?keyword=%s"},
                     },
-                    Json{
+                    JObject{
                         {"type", "button"},
                         {"id", "btn_add_engine"},
                         {"text", t("添加到列表", "Add Engine")},
                         {"icon", "ph:plus"},
                         {"variant", "primary"},
                     },
-                })},
+                }},
             },
-            Json{
+            JObject{
                 {"type", "section"},
                 {"title", t("已配置引擎", "Configured Engines")},
-                {"children", Json::array({
-                    Json{{"type", "list"}, {"id", "engine_list"}, {"items", rows}, {"searchable", true}},
-                })},
+                {"children", JArray{
+                    JObject{{"type", "list"}, {"id", "engine_list"}, {"items", buildSettingsRows()}, {"searchable", true}},
+                }},
             },
-        });
-
-        Json footer = Json{
-            {"actions", Json::array({
-                Json{{"type", "button"}, {"id", "btn_reset_engines"}, {"text", t("恢复默认引擎", "Reset Defaults")}, {"variant", "danger"}},
-                Json{{"type", "button"}, {"text", t("完成", "Done")}, {"close", true}},
-            })},
         };
 
-        tool("ui_open", Json{
+        Json footer = JObject{
+            {"actions", JArray{
+                JObject{{"type", "button"}, {"id", "btn_reset_engines"}, {"text", t("恢复默认引擎", "Reset Defaults")}, {"variant", "danger"}},
+                JObject{{"type", "button"}, {"text", t("完成", "Done")}, {"close", true}},
+            }},
+        };
+
+        openUi(JObject{
             {"id", kSettingsWinId},
             {"title", t("快搜 · 引擎管理", "Quick Search · Engines")},
             {"subtitle", t("数据保存在插件数据目录 engines.json", "Saved in data folder engines.json")},
@@ -637,15 +657,15 @@ private:
     void handlePanelUiEvent(const Json& ev) {
         std::string ev_type = jsonStr(ev, "type");
         std::string ctrl_id = jsonStr(ev, "id");
-        Json values = (ev.is_object() && ev.contains("values")) ? ev["values"] : Json::object();
+        Json values = (ev.isObject() && ev.has("values")) ? ev["values"] : Json(JObject{});
 
         if (ev_type == "change" && (ctrl_id == "q" || ctrl_id == "group")) {
             panel_query_ = jsonStr(values, "q", panel_query_);
             panel_group_ = jsonStr(values, "group", panel_group_);
             auto analysis = qs::analyzeSelection(panel_query_);
-            tool("ui_update", Json{
+            updateUi(JObject{
                 {"id", kPanelWinId},
-                {"patch", Json{{"engines", Json{{"items", buildPanelListItems(analysis, panel_group_)}}}}},
+                {"patch", JObject{{"engines", JObject{{"items", buildPanelListItems(analysis, panel_group_)}}}}},
             });
             return;
         }
@@ -667,11 +687,11 @@ private:
         }
 
         if ((ev_type == "activate" || ev_type == "select") && ctrl_id == "engines") {
-            Json item = (ev.is_object() && ev.contains("item")) ? ev["item"] : Json::object();
+            Json item = (ev.isObject() && ev.has("item")) ? ev["item"] : Json(JObject{});
             std::string row_id = jsonStr(item, "id");
             std::string url = resolvePanelRowUrl(row_id, jsonStr(values, "q", panel_query_));
             if (openBrowserUrl(url)) {
-                tool("ui_close", Json{{"id", kPanelWinId}});
+                closeUi(kPanelWinId);
             }
         }
     }
@@ -693,20 +713,25 @@ private:
         auto analysis = qs::analyzeSelection(query_now);
         if (analysis.direct_url) {
             if (openBrowserUrl(*analysis.direct_url)) {
-                tool("ui_close", Json{{"id", kPanelWinId}});
+                closeUi(kPanelWinId);
             }
             return;
         }
+        std::string q = analysis.query_text.empty() ? analysis.cleaned_text : analysis.query_text;
+        if (q.empty()) return;
+
         qs::SearchEngine eng;
         {
             std::lock_guard<std::mutex> lk(store_mu_);
             auto filtered = store_->filterByTag(analysis.tag);
-            eng = analysis.tag ? filtered.front()
-                               : store_->resolveDefault(jsonStr(settings(), "default_engine", "bing"));
+            if (analysis.tag && !filtered.empty()) {
+                eng = filtered.front();
+            } else {
+                eng = store_->resolveDefault(jsonStr(settings(), "default_engine", "bing"));
+            }
         }
-        std::string q = analysis.query_text.empty() ? analysis.cleaned_text : analysis.query_text;
         if (openBrowserUrl(eng.renderUrl(q))) {
-            tool("ui_close", Json{{"id", kPanelWinId}});
+            closeUi(kPanelWinId);
         }
     }
 
@@ -725,13 +750,13 @@ private:
         for (const auto& eng : batch) {
             openBrowserUrl(eng.renderUrl(q));
         }
-        tool("ui_close", Json{{"id", kPanelWinId}});
+        closeUi(kPanelWinId);
     }
 
     void handleSettingsUiEvent(const Json& ev) {
         std::string ev_type = jsonStr(ev, "type");
         std::string ctrl_id = jsonStr(ev, "id");
-        Json values = (ev.is_object() && ev.contains("values")) ? ev["values"] : Json::object();
+        Json values = (ev.isObject() && ev.has("values")) ? ev["values"] : Json(JObject{});
 
         if (ev_type == "click" && ctrl_id == "btn_add_engine") {
             std::string err;
@@ -744,15 +769,15 @@ private:
                     jsonStr(values, "new_group", "自定义"));
             }
             if (err.empty()) {
-                openSettingsWindow();
-                tool("ui_update", Json{
+                updateUi(JObject{
                     {"id", kSettingsWinId},
-                    {"notice", Json{{"text", t("已添加搜索引擎", "Engine added")}, {"tone", "ok"}}},
+                    {"patch", JObject{{"engine_list", JObject{{"items", buildSettingsRows()}}}}},
+                    {"notice", JObject{{"text", t("已添加搜索引擎", "Engine added")}, {"tone", "ok"}}},
                 });
             } else {
-                tool("ui_update", Json{
+                updateUi(JObject{
                     {"id", kSettingsWinId},
-                    {"notice", Json{{"text", err}, {"tone", "error"}}},
+                    {"notice", JObject{{"text", err}, {"tone", "error"}}},
                 });
             }
             return;
@@ -763,26 +788,26 @@ private:
                 std::lock_guard<std::mutex> lk(store_mu_);
                 store_->resetDefaults();
             }
-            openSettingsWindow();
-            tool("ui_update", Json{
+            updateUi(JObject{
                 {"id", kSettingsWinId},
-                {"notice", Json{{"text", t("已恢复默认引擎", "Defaults restored")}, {"tone", "ok"}}},
+                {"patch", JObject{{"engine_list", JObject{{"items", buildSettingsRows()}}}}},
+                {"notice", JObject{{"text", t("已恢复默认引擎", "Defaults restored")}, {"tone", "ok"}}},
             });
             return;
         }
 
-        if (ev_type == "rowAction" && ctrl_id == "engine_list" && jsonStr(ev, "action") == "delete") {
-            Json item = (ev.is_object() && ev.contains("item")) ? ev["item"] : Json::object();
+        if (ev_type == "itemAction" && ctrl_id == "engine_list" && jsonStr(ev, "action") == "delete") {
+            Json item = (ev.isObject() && ev.has("item")) ? ev["item"] : Json(JObject{});
             bool deleted = false;
             {
                 std::lock_guard<std::mutex> lk(store_mu_);
                 deleted = store_->deleteEngine(jsonStr(item, "id"));
             }
             if (deleted) {
-                openSettingsWindow();
-                tool("ui_update", Json{
+                updateUi(JObject{
                     {"id", kSettingsWinId},
-                    {"notice", Json{{"text", t("已删除引擎", "Engine deleted")}, {"tone", "ok"}}},
+                    {"patch", JObject{{"engine_list", JObject{{"items", buildSettingsRows()}}}}},
+                    {"notice", JObject{{"text", t("已删除引擎", "Engine deleted")}, {"tone", "ok"}}},
                 });
             }
         }
