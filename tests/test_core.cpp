@@ -64,7 +64,8 @@ static void testMouseHookStateMachine() {
         qs::MiddleClickListener listener(
             [&](uint64_t) { triggered.store(true); },
             [&](bool, bool) { ++replays; },
-            []() { return std::pair<uint64_t, std::string>{42, "chrome.exe"}; });
+            []() { return std::pair<uint64_t, std::string>{42, "chrome.exe"}; },
+            false);
         listener.configure(qs::MiddleMode::LongPress, 150, {});
 
         assert(listener.handleMouseEvent(qs::kWmMButtonDown, 100, 100, 0, 0, 1000) == true);
@@ -82,7 +83,8 @@ static void testMouseHookStateMachine() {
             [&](bool d, bool u) {
                 if (d && u) replayed_pair.store(true);
             },
-            []() { return std::pair<uint64_t, std::string>{42, "chrome.exe"}; });
+            []() { return std::pair<uint64_t, std::string>{42, "chrome.exe"}; },
+            false);
         listener.configure(qs::MiddleMode::LongPress, 300, {});
 
         assert(listener.handleMouseEvent(qs::kWmMButtonDown, 100, 100, 0, 0, 1000) == true);
@@ -99,7 +101,8 @@ static void testMouseHookStateMachine() {
             [&](bool d, bool u) {
                 if (d && !u) replayed_down.store(true);
             },
-            []() { return std::pair<uint64_t, std::string>{42, "chrome.exe"}; });
+            []() { return std::pair<uint64_t, std::string>{42, "chrome.exe"}; },
+            false);
         listener.configure(qs::MiddleMode::LongPress, 300, {});
 
         assert(listener.handleMouseEvent(qs::kWmMButtonDown, 100, 100, 0, 0, 1000) == true);
@@ -114,7 +117,8 @@ static void testMouseHookStateMachine() {
         qs::MiddleClickListener listener(
             [](uint64_t) { assert(false); },
             [](bool, bool) { assert(false); },
-            []() { return std::pair<uint64_t, std::string>{99, "winshun.exe"}; });
+            []() { return std::pair<uint64_t, std::string>{99, "winshun.exe"}; },
+            false);
         listener.configure(qs::MiddleMode::LongPress, 150, {});
 
         assert(listener.handleMouseEvent(qs::kWmMButtonDown, 10, 10, 0, 0, 1000) == false);
@@ -126,7 +130,8 @@ static void testMouseHookStateMachine() {
         qs::MiddleClickListener listener(
             [](uint64_t) { assert(false); },
             [](bool, bool) { assert(false); },
-            []() { return std::pair<uint64_t, std::string>{42, "chrome.exe"}; });
+            []() { return std::pair<uint64_t, std::string>{42, "chrome.exe"}; },
+            false);
         listener.configure(qs::MiddleMode::LongPress, 150, {});
 
         assert(listener.handleMouseEvent(qs::kWmMButtonDown, 10, 10, qs::kLlmhfInjected, 0, 1000) == false);

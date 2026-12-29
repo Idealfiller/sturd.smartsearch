@@ -105,10 +105,12 @@ MiddleMode parseMiddleMode(const std::string& mode_str) {
 MiddleClickListener::MiddleClickListener(
     TriggerCallback on_trigger,
     ReplayCallback replay_fn,
-    ForegroundCallback fg_fn)
+    ForegroundCallback fg_fn,
+    bool enable_os_hook)
     : on_trigger_(std::move(on_trigger)),
       replay_fn_(replay_fn ? std::move(replay_fn) : defaultReplayMiddleButton),
-      fg_fn_(fg_fn ? std::move(fg_fn) : defaultForegroundHwndAndExe) {}
+      fg_fn_(fg_fn ? std::move(fg_fn) : defaultForegroundHwndAndExe),
+      enable_os_hook_(enable_os_hook) {}
 
 MiddleClickListener::~MiddleClickListener() {
     stop();
@@ -142,9 +144,16 @@ void MiddleClickListener::configure(
 }
 
 void MiddleClickListener::start() {
-#ifdef _WIN32
     if (running_.exchange(true)) return;
-    hook_thread_ = std::thread(&MiddleClickListener::runHookLoop, this);
+    timer_thread_ = std::thread(&MiddleClickListener::timerLoop, this);
+#ifdef _WIN32
+    if (enable_os_hook_) {
+        hook_thread_ = std::thread(&MiddleClickListener::runHookLoop, this);
+        // Wait until the hook thread has created its message queue so a later
+        // PostThreadMessageW(WM_QUIT) cannot be lost before the queue exists.
+        std::unique_lock<std::mutex> lk(hook_ready_mu_);
+        hook_ready_cv_.wait(lk, [this] { return hook_thread_id_.load() != 0 || !running_.load(); });
+    }
 #endif
 }
 
@@ -156,8 +165,19 @@ void MiddleClickListener::stop() {
         swallowed_down_ = false;
         long_press_fired_ = false;
     }
+    running_.store(false);
+
+    {
+        std::lock_guard<std::mutex> lk(timer_mu_);
+        timer_pending_ = false;
+    }
+    timer_cv_.notify_all();
+    if (timer_thread_.joinable() && timer_thread_.get_id() != std::this_thread::get_id()) {
+        timer_thread_.join();
+    }
+    hook_ready_cv_.notify_all();
+
 #ifdef _WIN32
-    if (!running_.exchange(false)) return;
     unsigned long tid = hook_thread_id_.load();
     if (tid != 0) {
         PostThreadMessageW(static_cast<DWORD>(tid), WM_QUIT, 0, 0);
@@ -177,10 +197,33 @@ std::pair<bool, uint64_t> MiddleClickListener::checkExcluded() {
 }
 
 void MiddleClickListener::startLongPressTimer(uint64_t generation, int delay_ms) {
-    std::thread([this, generation, delay_ms]() {
-        std::this_thread::sleep_for(std::chrono::milliseconds(delay_ms));
-        onLongPressTimeout(generation);
-    }).detach();
+    {
+        std::lock_guard<std::mutex> lk(timer_mu_);
+        timer_gen_ = generation;
+        timer_deadline_ = std::chrono::steady_clock::now() + std::chrono::milliseconds(delay_ms);
+        timer_pending_ = true;
+    }
+    timer_cv_.notify_one();
+}
+
+void MiddleClickListener::timerLoop() {
+    std::unique_lock<std::mutex> lk(timer_mu_);
+    for (;;) {
+        timer_cv_.wait(lk, [this] { return timer_pending_ || !running_.load(); });
+        if (!running_.load()) break;
+
+        const uint64_t gen = timer_gen_;
+        const auto deadline = timer_deadline_;
+        const bool interrupted = timer_cv_.wait_until(lk, deadline, [this, gen] {
+            return !timer_pending_ || timer_gen_ != gen || !running_.load();
+        });
+        if (interrupted || !running_.load()) continue;
+
+        timer_pending_ = false;
+        lk.unlock();
+        onLongPressTimeout(gen);
+        lk.lock();
+    }
 }
 
 void MiddleClickListener::onLongPressTimeout(uint64_t generation) {
@@ -262,8 +305,8 @@ bool MiddleClickListener::handleMouseEvent(
                 }
             }
         }
-        if (replay_down) {
-            std::thread([fn = replay_fn_]() { fn(true, false); }).detach();
+        if (replay_down && replay_fn_) {
+            replay_fn_(true, false);
         }
         return false;
     }
@@ -305,15 +348,13 @@ bool MiddleClickListener::handleMouseEvent(
             }
         }
 
-        if (replay_pair) {
-            std::thread([fn = replay_fn_]() { fn(true, true); }).detach();
+        if (replay_pair && replay_fn_) {
+            replay_fn_(true, true);
         } else if (should_trigger) {
-            std::thread([this, trigger_hwnd]() {
-                auto [excluded, fg_hwnd] = checkExcluded();
-                if (!excluded && on_trigger_) {
-                    on_trigger_(fg_hwnd ? fg_hwnd : trigger_hwnd);
-                }
-            }).detach();
+            auto [excluded, fg_hwnd] = checkExcluded();
+            if (!excluded && on_trigger_) {
+                on_trigger_(fg_hwnd ? fg_hwnd : trigger_hwnd);
+            }
         }
         return swallow_up;
     }
@@ -323,16 +364,24 @@ bool MiddleClickListener::handleMouseEvent(
 
 void MiddleClickListener::runHookLoop() {
 #ifdef _WIN32
-    hook_thread_id_.store(GetCurrentThreadId());
+    // Force creation of this thread's message queue before publishing the id.
+    MSG msg{};
+    PeekMessageW(&msg, nullptr, WM_USER, WM_USER, PM_NOREMOVE);
+    {
+        std::lock_guard<std::mutex> lk(hook_ready_mu_);
+        hook_thread_id_.store(GetCurrentThreadId());
+    }
+    hook_ready_cv_.notify_all();
+
     g_active_listener = this;
     g_mouse_hook = SetWindowsHookExW(WH_MOUSE_LL, lowLevelMouseProc, nullptr, 0);
     if (!g_mouse_hook) {
         g_active_listener = nullptr;
         running_.store(false);
+        hook_ready_cv_.notify_all();
         return;
     }
 
-    MSG msg{};
     while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
         TranslateMessage(&msg);
         DispatchMessageW(&msg);

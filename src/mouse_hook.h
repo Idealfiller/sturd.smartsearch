@@ -1,6 +1,8 @@
 #pragma once
 
 #include <atomic>
+#include <chrono>
+#include <condition_variable>
 #include <cstdint>
 #include <functional>
 #include <mutex>
@@ -36,7 +38,8 @@ public:
     explicit MiddleClickListener(
         TriggerCallback on_trigger,
         ReplayCallback replay_fn = nullptr,
-        ForegroundCallback fg_fn = nullptr);
+        ForegroundCallback fg_fn = nullptr,
+        bool enable_os_hook = true);
     ~MiddleClickListener();
 
     MiddleClickListener(const MiddleClickListener&) = delete;
@@ -61,12 +64,14 @@ public:
 
 private:
     void runHookLoop();
+    void timerLoop();
     void startLongPressTimer(uint64_t generation, int delay_ms);
     std::pair<bool, uint64_t> checkExcluded();
 
     TriggerCallback on_trigger_;
     ReplayCallback replay_fn_;
     ForegroundCallback fg_fn_;
+    bool enable_os_hook_ = true;
 
     std::mutex cfg_mu_;
     MiddleMode mode_ = MiddleMode::Off;
@@ -84,9 +89,18 @@ private:
     bool long_press_fired_ = false;
     int64_t last_click_ms_ = 0;
 
+    std::mutex timer_mu_;
+    std::condition_variable timer_cv_;
+    bool timer_pending_ = false;
+    uint64_t timer_gen_ = 0;
+    std::chrono::steady_clock::time_point timer_deadline_;
+
     std::atomic<bool> running_{false};
     std::atomic<unsigned long> hook_thread_id_{0};
+    std::mutex hook_ready_mu_;
+    std::condition_variable hook_ready_cv_;
     std::thread hook_thread_;
+    std::thread timer_thread_;
 };
 
 }  // namespace qs
