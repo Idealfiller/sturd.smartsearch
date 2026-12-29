@@ -1,0 +1,279 @@
+{
+  "$schema": "https://raw.githubusercontent.com/LingCore/WinShun-plugins/main/schema/plugin.schema.json",
+  "manifest": 1,
+  "id": "sturd.smartsearch",
+  "name": {
+    "zh": "快搜",
+    "en": "Quick Search"
+  },
+  "version": "2.0.0",
+  "description": {
+    "zh": "划词快搜与网址直达（原生 C++ 轻量版）：选中文本或网址后，通过快捷键或鼠标中键快速调用浏览器访问",
+    "en": "Lightweight native C++ Quick Search: open selected URLs or search text via hotkey or middle mouse button"
+  },
+  "author": "sturd",
+  "homepage": "https://github.com/sturd/winshun-smartsearch",
+  "license": "MIT",
+  "minWinShun": "0.46.0",
+  "runtime": {
+    "mode": "resident",
+    "program": "quicksearch.exe",
+    "start": "eager",
+    "idleExitSec": 0,
+    "timeoutMs": 3000,
+    "debounceMs": 0,
+    "memoryMB": 64
+  },
+  "permissions": [
+    "ui",
+    "selection:read",
+    "winshun:open"
+  ],
+  "settingsWindow": true,
+  "commands": [
+    {
+      "id": "ks",
+      "keyword": [
+        "ks",
+        "快搜"
+      ],
+      "title": {
+        "zh": "快搜 / 网址直达",
+        "en": "Quick Search / Open URL"
+      },
+      "description": {
+        "zh": "搜索文本或直达网址，支持末尾 @引擎缩写（如 python @gh）",
+        "en": "Search text or open URL directly, supports trailing @alias (e.g. python @gh)"
+      },
+      "hint": {
+        "zh": "输入关键词或网址，可选 @gh / @bili / @zh",
+        "en": "Type keywords or URL, optional @gh / @bing / @g"
+      },
+      "icon": "ph:magnifying-glass",
+      "actions": [
+        {
+          "id": "open",
+          "title": {
+            "zh": "浏览器打开",
+            "en": "Open in browser"
+          },
+          "key": "Enter"
+        },
+        {
+          "id": "open_group",
+          "title": {
+            "zh": "同组批量打开",
+            "en": "Open entire group"
+          },
+          "key": "Ctrl+Enter"
+        },
+        {
+          "id": "copy_url",
+          "title": {
+            "zh": "复制目标网址",
+            "en": "Copy target URL"
+          },
+          "key": "Shift+Enter"
+        }
+      ]
+    }
+  ],
+  "settings": [
+    {
+      "key": "hotkey_panel",
+      "type": "hotkey",
+      "title": {
+        "zh": "呼出快搜面板快捷键",
+        "en": "Open Quick Search panel hotkey"
+      },
+      "hint": {
+        "zh": "选中文本或网址后按下，网址可直达或弹出多引擎选择面板",
+        "en": "Press after selecting text/URL to open panel or URL directly"
+      },
+      "default": "Alt+S"
+    },
+    {
+      "key": "hotkey_direct",
+      "type": "hotkey",
+      "title": {
+        "zh": "一键直搜快捷键",
+        "en": "Direct search hotkey"
+      },
+      "hint": {
+        "zh": "选中网址直接打开，选中文本直接用默认引擎搜索",
+        "en": "Open URL directly or search text with default engine"
+      },
+      "default": "Ctrl+Shift+S"
+    },
+    {
+      "key": "middle_click_mode",
+      "type": "choice",
+      "title": {
+        "zh": "鼠标中键触发方式",
+        "en": "Middle mouse button trigger"
+      },
+      "default": "long_press",
+      "options": [
+        {
+          "value": "off",
+          "title": {
+            "zh": "关闭",
+            "en": "Off"
+          }
+        },
+        {
+          "value": "long_press",
+          "title": {
+            "zh": "长按中键（推荐，避免误触关标签页）",
+            "en": "Long press (recommended)"
+          }
+        },
+        {
+          "value": "double_click",
+          "title": {
+            "zh": "双击中键",
+            "en": "Double click"
+          }
+        },
+        {
+          "value": "click",
+          "title": {
+            "zh": "单击中键",
+            "en": "Single click"
+          }
+        }
+      ]
+    },
+    {
+      "key": "middle_click_action",
+      "type": "choice",
+      "title": {
+        "zh": "鼠标中键触发动作",
+        "en": "Middle click action"
+      },
+      "default": "panel",
+      "showWhen": {
+        "middle_click_mode": [
+          "long_press",
+          "double_click",
+          "click"
+        ]
+      },
+      "options": [
+        {
+          "value": "panel",
+          "title": {
+            "zh": "弹出快搜面板（网址可直达）",
+            "en": "Open Quick Search panel"
+          }
+        },
+        {
+          "value": "direct",
+          "title": {
+            "zh": "直接用默认引擎搜索 / 网址直达",
+            "en": "Direct search / Open URL"
+          }
+        }
+      ]
+    },
+    {
+      "key": "middle_long_press_ms",
+      "type": "number",
+      "title": {
+        "zh": "长按中键判定时长",
+        "en": "Middle-click long press duration"
+      },
+      "default": 260,
+      "min": 150,
+      "max": 800,
+      "step": 20,
+      "unit": "ms",
+      "showWhen": {
+        "middle_click_mode": [
+          "long_press"
+        ]
+      }
+    },
+    {
+      "key": "auto_open_url",
+      "type": "bool",
+      "title": {
+        "zh": "选中内容为网址时直接用浏览器打开",
+        "en": "Directly open browser when selection is a URL"
+      },
+      "default": true
+    },
+    {
+      "key": "default_engine",
+      "type": "choice",
+      "title": {
+        "zh": "默认搜索引擎",
+        "en": "Default search engine"
+      },
+      "default": "bing",
+      "options": [
+        {
+          "value": "bing",
+          "title": {
+            "zh": "必应 Bing",
+            "en": "Bing"
+          }
+        },
+        {
+          "value": "google",
+          "title": {
+            "zh": "Google",
+            "en": "Google"
+          }
+        },
+        {
+          "value": "baidu",
+          "title": {
+            "zh": "百度",
+            "en": "Baidu"
+          }
+        },
+        {
+          "value": "duckduckgo",
+          "title": {
+            "zh": "DuckDuckGo",
+            "en": "DuckDuckGo"
+          }
+        },
+        {
+          "value": "first",
+          "title": {
+            "zh": "引擎列表第一项",
+            "en": "First engine in list"
+          }
+        }
+      ]
+    },
+    {
+      "key": "use_clipboard_fallback",
+      "type": "bool",
+      "title": {
+        "zh": "浏览器/Electron 窗口使用剪贴板回退读取选区",
+        "en": "Use clipboard fallback in browsers / Electron apps"
+      },
+      "hint": {
+        "zh": "开启后 Win顺 会在 UIA 无法读取时自动保存/恢复剪贴板并获取选区（不污染 Win顺 剪贴板历史）",
+        "en": "Allows WinShun to read selection safely in Chromium/Firefox/VS Code"
+      },
+      "default": true
+    },
+    {
+      "key": "excluded_apps",
+      "type": "text",
+      "title": {
+        "zh": "忽略鼠标中键的程序（进程名逗号分隔）",
+        "en": "Ignore middle-click in apps (comma-separated .exe)"
+      },
+      "hint": {
+        "zh": "例如：mstsc.exe, dota2.exe",
+        "en": "e.g. mstsc.exe, blender.exe"
+      },
+      "default": "mstsc.exe"
+    }
+  ]
+}

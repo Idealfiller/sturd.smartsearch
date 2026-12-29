@@ -1,0 +1,7 @@
+build/
+dist/
+*.exe
+*.wsplugin
+*.sha256
+sdk/winshun.h
+.vs/
